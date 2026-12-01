@@ -781,6 +781,20 @@ void qmv_mma(
       MTL::Size(N / bn, 1, 1), MTL::Size(32, wk, 1));
 }
 
+// x times non-transposed weights for 4 or more rows of x. The matrix kernel
+// reduces all of K for each 32 x 32 output tile, so with few tiles it leaves
+// GPU cores idle over a long K. The split-K vector kernel keeps them busy but
+// does its work once per row, so it is faster up to a row count that grows
+// with the cores per tile.
+inline bool use_qvm_splitk(int M, int N, int K, int B) {
+  if (K < 4096) {
+    return false;
+  }
+  int tiles = ceildiv(N, 32) * B;
+  int cores = metal::gpu_core_count();
+  return M < 4 + 11 * (cores > 0 ? cores : 16) / tiles;
+}
+
 void qvm_splitk(
     array x,
     const array& w,
@@ -2502,7 +2516,7 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto mode = quantization_mode_to_string(mode_);
 
   // It is a matrix matrix product.
-  if (M >= 4) {
+  if (M >= 4 && !use_qvm_splitk(M, N, K, out.size() / M / N)) {
     qmm(x,
         w,
         scales,

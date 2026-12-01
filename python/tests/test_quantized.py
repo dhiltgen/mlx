@@ -1623,8 +1623,8 @@ class TestQuantized(mlx_tests.MLXTestCase):
             [64, 32],  # group_size
             [4, 8],  # bits
             [128],  # out dim (N)
-            [2048, 4096],  # in dim (K) >= 1024 to trigger split_k
-            [2, 3],  # M (multiple rows)
+            [2048, 4096, 4133],  # in dim (K) long enough to trigger split_k
+            [2, 3, 5, 12],  # M (multiple rows)
         )
         for group_size, bits, N, K, M in tests:
             with self.subTest(M=M, K=K, N=N, group_size=group_size, bits=bits):
@@ -1638,6 +1638,25 @@ class TestQuantized(mlx_tests.MLXTestCase):
                 y_hat = x @ w_hat
                 self.assertEqual(y_q.shape, y_hat.shape)
                 self.assertLess((y_q - y_hat).abs().max(), 2e-3)
+
+    def test_qvm_splitk_batched_rows(self):
+        # A few rows of x against batched, broadcast weights with a long K, as
+        # in attention over a quantized cache
+        key = mx.random.key(0)
+        k1, k2 = mx.random.split(key)
+        for mode in ["affine", "mxfp4", "nvfp4", "mxfp8"]:
+            for M in [4, 6, 16]:
+                with self.subTest(mode=mode, M=M):
+                    x = 1e-1 * mx.random.normal(shape=(2, 4, M, 4133), key=k1)
+                    w = 1e-1 * mx.random.normal(shape=(4, 4133, 128), key=k2)
+                    w_q, *params = mx.quantize(w, mode=mode)
+                    w_hat = mx.dequantize(w_q, *params, mode=mode)
+                    y_q = mx.quantized_matmul(
+                        x, w_q, *params, transpose=False, mode=mode
+                    )
+                    y_hat = x @ w_hat
+                    self.assertEqual(y_q.shape, y_hat.shape)
+                    self.assertLess((y_q - y_hat).abs().max(), 2e-3)
 
     def test_fp_qvm(self):
         key = mx.random.key(0)
